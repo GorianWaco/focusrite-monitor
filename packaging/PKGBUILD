@@ -1,0 +1,61 @@
+# Maintainer: gorian
+#
+# Pakiet Arch/CachyOS z katalogu packaging/:
+#   makepkg -si
+#
+# Prostsza instalacja bez pacmana:
+#   ../install.sh
+
+pkgname=focusrite-monitor
+pkgver=1.2.0
+pkgrel=1
+pkgdesc="Sterowanie głośnością odsłuchu mikrofonu Focusrite Scarlett (ALSA)"
+arch=('any')
+url="https://local/focusrite-monitor"
+license=('MIT')
+depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'gtk3' 'alsa-utils')
+# Źródła lokalne — katalog nadrzędny projektu (bez pobierania)
+source=()
+sha256sums=()
+
+package() {
+  local root
+  root="$(cd "${startdir}/.." && pwd)"
+
+  install -d "${pkgdir}/usr/share/${pkgname}"
+  install -m755 "${root}/focusrite_monitor.py" "${pkgdir}/usr/share/${pkgname}/"
+  install -m755 "${root}/tray_helper.py" "${pkgdir}/usr/share/${pkgname}/"
+  [[ -f "${root}/README.md" ]] && install -m644 "${root}/README.md" "${pkgdir}/usr/share/${pkgname}/"
+
+  install -d "${pkgdir}/usr/bin"
+  cat > "${pkgdir}/usr/bin/${pkgname}" <<EOF
+#!/bin/bash
+exec python3 /usr/share/${pkgname}/focusrite_monitor.py "\$@"
+EOF
+  chmod 755 "${pkgdir}/usr/bin/${pkgname}"
+
+  install -Dm644 /dev/stdin "${pkgdir}/usr/share/applications/${pkgname}.desktop" <<EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Focusrite Monitor
+Name[pl]=Focusrite Monitor
+Comment=Control Focusrite Scarlett mic monitor mix volume
+Comment[pl]=Sterowanie głośnością odsłuchu mikrofonu Focusrite Scarlett
+Exec=/usr/bin/${pkgname}
+Icon=${pkgname}
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;
+Keywords=focusrite;scarlett;monitor;microphone;
+StartupNotify=true
+EOF
+
+  if [[ -f "${root}/icons/focusrite-monitor.svg" ]]; then
+    install -Dm644 "${root}/icons/focusrite-monitor.svg" \
+      "${pkgdir}/usr/share/icons/hicolor/scalable/apps/${pkgname}.svg"
+  fi
+  if [[ -f "${root}/icons/focusrite-monitor-128.png" ]]; then
+    install -Dm644 "${root}/icons/focusrite-monitor-128.png" \
+      "${pkgdir}/usr/share/icons/hicolor/128x128/apps/${pkgname}.png"
+  fi
+}
