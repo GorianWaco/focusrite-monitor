@@ -4,18 +4,23 @@ Focusrite Monitor — odsłuch na Scarlett (ALSA scarlett2).
 
 - Osobne suwaki Mic 1 / Mic 2 (oba uszy)
 - Suwaki kanału 3 (lewy) i 4 (prawy) — stereo Helix itd.
+- Gitara IN3/IN4 zawsze na USB 1/2 (Mix C/D) — Discord to słyszy
+- Transmisja na żywo: gitara CH3/4 + podkład (Brave itd.)
+  jako wirtualny mikrofon dla Discord / Second Life
 - Ikona w trayu (StatusNotifierItem)
 - Direct monitoring w hardware — bez latencji PipeWire
 """
 
 from __future__ import annotations
 
+import fcntl
+import json
 import os
 import re
 import subprocess
 import sys
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 import gi
 
@@ -170,6 +175,37 @@ class AlsaMixer:
         # brak crosstalku: przeciwne ucho zawsze 0 na tych slotach
         self.set_volume_percent(CH3_PAIR[1], 0)  # Mix B Input 03
         self.set_volume_percent(CH4_PAIR[0], 0)  # Mix A Input 06
+        # suche tory CH3/CH4 dla DAW (AUX2/AUX3)
+        self.set_enum_item("PCM 03", "Analogue 3")
+        self.set_enum_item("PCM 04", "Analogue 4")
+        self.ensure_discord_usb_send()
+
+    def ensure_discord_usb_send(
+        self, *, mic1: bool = True, guitar_pct: float = 87.0
+    ) -> None:
+        """Discord nagrywa tylko AUX0/AUX1 (= PCM 01/02).
+
+        Oficjalny Focusrite Control na Win/Mac też tak robi: własny
+        miks USB, nie surowe wejście 3/4. Mix C/D = gitara IN3+IN4
+        (+ opcjonalnie mic IN1), bez powrotu PC — żeby nie było pętli.
+        """
+        g = max(0.0, min(100.0, guitar_pct))
+        mic = 87.0 if mic1 else 0.0
+        # Mix C = lewy (IN3) + mic; Mix D = prawy (IN4) + mic
+        # (suma L+R na obu kanałach przebija 0 dBFS)
+        self.set_volume_percent("Mix C Input 03", g)  # Analogue 3
+        self.set_volume_percent("Mix C Input 06", 0)
+        self.set_volume_percent("Mix D Input 03", 0)
+        self.set_volume_percent("Mix D Input 06", g)  # Analogue 4
+        for mix in ("Mix C", "Mix D"):
+            self.set_volume_percent(f"{mix} Input 01", mic)  # Analogue 1
+            self.set_volume_percent(f"{mix} Input 02", 0)
+            self.set_volume_percent(f"{mix} Input 04", 0)  # PCM 1 — nie
+            self.set_volume_percent(f"{mix} Input 05", 0)  # PCM 2 — nie
+        if self.get_enum_item("PCM 01") != "Mix C":
+            self.set_enum_item("PCM 01", "Mix C")
+        if self.get_enum_item("PCM 02") != "Mix D":
+            self.set_enum_item("PCM 02", "Mix D")
 
 
 def db_label(info: Optional[VolumeInfo]) -> str:
@@ -185,6 +221,749 @@ def db_label(info: Optional[VolumeInfo]) -> str:
 def unity_raw(max_v: int) -> int:
     """0 dB na skali Mix: −80…+12 dB → raw ≈ 160/184."""
     return int(round((80.0 / 92.0) * max_v))
+
+
+# --- PipeWire: transmisja gitara + podkład ---------------------------------
+
+LIVE_PODKLAD = "focusrite.podklad"
+LIVE_MIX = "focusrite.live"
+LIVE_GUITAR = "focusrite.guitar"
+LIVE_MIC1 = "focusrite.mic1"
+LIVE_MIC = "focusrite.live.mic"  # to wybierasz w Discord / Firestorm
+
+LIVE_MARKERS = (
+    "focusrite.podklad",
+    "focusrite.live",
+    "focusrite.guitar",
+    "focusrite.mic1",
+    "focusrite.live.mic",
+)
+
+APP_PRESETS = (
+    ("brave", "Brave"),
+    ("firefox", "Firefox"),
+    ("vlc", "VLC"),
+    ("mpv", "mpv"),
+    ("spotify", "Spotify"),
+)
+
+AUTO_CAPTURE_EXCLUDE = (
+    "discord",
+    "webrtc",
+    "voiceengine",
+    "firestorm",
+    "secondlife",
+    "second life",
+    "slvoice",
+    "obs",
+    "pipewire",
+    "pulseaudio",
+    "gnome-shell",
+    "speech-dispatcher",
+    "focusrite",
+    "sstuner",
+    "loopback",
+    "zoom",
+    "teams",
+    "chromium",  # Discord (Electron) często zgłasza się jako Chromium
+    "chrome",
+)
+
+
+def settings_path() -> str:
+    base = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+    d = os.path.join(base, "focusrite-monitor")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        d = "/tmp"
+    return os.path.join(d, "settings.json")
+
+
+def load_settings() -> dict[str, Any]:
+    defaults: dict[str, Any] = {
+        "live_enabled": False,
+        "live_default_mic": True,
+        "live_app": "brave",
+        "live_guitar_pct": 100.0,
+        "live_podklad_pct": 80.0,
+    }
+    path = settings_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            defaults.update(data)
+    except (OSError, json.JSONDecodeError):
+        pass
+    return defaults
+
+
+def save_settings(data: dict[str, Any]) -> None:
+    try:
+        with open(settings_path(), "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+    except OSError:
+        pass
+
+
+def pactl_json(args: list[str]) -> Any:
+    code, out, _ = run_cmd(["pactl", "--format=json", *args], timeout=4.0)
+    if code != 0 or not out.strip():
+        return None
+    try:
+        return json.loads(out)
+    except json.JSONDecodeError:
+        return None
+
+
+def _stream_blob(si: dict[str, Any]) -> str:
+    props = si.get("properties") or {}
+    return " ".join(
+        str(props.get(k) or "")
+        for k in (
+            "application.name",
+            "application.process.binary",
+            "media.name",
+            "node.name",
+            "device.description",
+        )
+    ).lower()
+
+
+def _is_our_loopback(si: dict[str, Any]) -> bool:
+    props = si.get("properties") or {}
+    blob = " ".join(
+        [
+            str(props.get("node.name") or ""),
+            str(props.get("target.object") or ""),
+            str(props.get("media.name") or ""),
+            str(props.get("node.group") or ""),
+        ]
+    ).lower()
+    return any(m in blob for m in LIVE_MARKERS) or "loopback" in (
+        props.get("node.name") or ""
+    )
+
+
+def _is_capturable_media(si: dict[str, Any]) -> bool:
+    if _is_our_loopback(si):
+        return False
+    props = si.get("properties") or {}
+    if props.get("media.role") == "DSP":
+        return False
+    blob = _stream_blob(si)
+    if any(x in blob for x in AUTO_CAPTURE_EXCLUDE):
+        return False
+    return True
+
+
+def _stream_label(si: dict[str, Any]) -> str:
+    props = si.get("properties") or {}
+    app = (props.get("application.name") or "").strip()
+    media = (props.get("media.name") or "").strip()
+    binary = (props.get("application.process.binary") or "").strip()
+    if app and media and media.lower() != app.lower():
+        return f"{app} · {media}"
+    return app or media or binary or f"strumień #{si.get('index')}"
+
+
+def _app_key(si: dict[str, Any]) -> str:
+    props = si.get("properties") or {}
+    binary = (props.get("application.process.binary") or "").strip().lower()
+    name = (props.get("application.name") or "").strip().lower()
+    if binary and binary not in ("wine64-preloader", "wine", "dotnet"):
+        return binary.split("/")[-1]
+    return name.split()[0] if name else ""
+
+
+def list_playback_apps() -> list[tuple[str, str]]:
+    """Aplikacje aktualnie coś odtwarzające, plus stałe pozycje (Brave itd.)."""
+    found: dict[str, str] = {k: lab for k, lab in APP_PRESETS}
+    for si in pactl_json(["list", "sink-inputs"]) or []:
+        if not isinstance(si, dict) or not _is_capturable_media(si):
+            continue
+        key = _app_key(si)
+        if not key:
+            continue
+        lab = (si.get("properties") or {}).get("application.name") or key
+        found[key] = str(lab)
+    order = [k for k, _ in APP_PRESETS]
+    rest = sorted(k for k in found if k not in order)
+    return [(k, found[k]) for k in order + rest if k in found]
+
+
+class LiveMix:
+    """Wirtualny mikrofon: Helix + podkład → Discord / Second Life."""
+
+    def __init__(self) -> None:
+        self.active = False
+        self.last_error = ""
+        self._saved_default_source: Optional[str] = None
+        self._hp_sink: Optional[str] = None
+        self._mod_lb_guitar: Optional[int] = None
+        self._mod_lb_podklad_live: Optional[int] = None
+        self._mod_lb_podklad_hp: Optional[int] = None
+        self._mod_lb_mic1: Optional[int] = None
+        self._moved: dict[int, str] = {}
+        self._procs: list[subprocess.Popen] = []
+        self.selected_app = "brave"
+        self.guitar_pct = 100.0
+        self.podklad_pct = 80.0
+        self.mic1_muted = True
+        self.discord_attached = False
+        self._scarlett_src: Optional[str] = None
+
+    def status_line(self) -> str:
+        if self.last_error:
+            return self.last_error
+        if not self.active:
+            return (
+                "Wyłączone. Mikrofon «Gitara+podklad»: kanały 1+3+4 Scarlett "
+                "oraz wybrana aplikacja (np. Brave)."
+            )
+        bits = ["Mikrofon: «Gitara+podklad» · gitara IN3/IN4"]
+        bits.append("mic IN1 wyciszony" if self.mic1_muted else "mic IN1 włączony")
+        if self.discord_attached:
+            bits.append("Discord/SL podpięty")
+        else:
+            bits.append("czekam na Discord/Firestorm…")
+        captured = self._captured_labels()
+        if captured:
+            apps = ", ".join(captured[:4])
+            extra = f" (+{len(captured) - 4})" if len(captured) > 4 else ""
+            bits.append(f"podkład: {apps}{extra}")
+        elif self.selected_app:
+            bits.append(f"podkład: czekam na «{self.selected_app}»")
+        else:
+            bits.append("bez podkładu")
+        return " · ".join(bits)
+
+    def is_graph_up(self) -> bool:
+        code, out, _ = run_cmd(["pactl", "list", "short", "sources"])
+        if code != 0:
+            return True  # chwilowy błąd — nie rozbieraj grafu
+        return LIVE_MIC in out and f"{LIVE_MIX}.monitor" in out
+
+    def enable(
+        self,
+        *,
+        mixer: Optional[AlsaMixer],
+        default_mic: bool,
+        selected_app: str,
+        guitar_pct: float,
+        podklad_pct: float,
+        mic1_muted: bool,
+    ) -> bool:
+        self.last_error = ""
+        self.selected_app = (selected_app or "").strip().lower()
+        self.guitar_pct = guitar_pct
+        self.podklad_pct = podklad_pct
+        self.mic1_muted = mic1_muted
+        self.unload_ours()
+
+        scarlett_sink, scarlett_src = self._find_scarlett_nodes()
+        self._scarlett_src = scarlett_src
+        if not scarlett_src:
+            self.last_error = (
+                "Brak wejścia Scarlett w PipeWire. Podłącz interfejs i odśwież."
+            )
+            self.active = False
+            return False
+
+        if mixer:
+            mixer.ensure_ch34_sources()
+            mixer.ensure_discord_usb_send(mic1=not self.mic1_muted)
+
+        info = pactl_json(["info"]) or {}
+        default_src = info.get("default_source_name") or ""
+        default_sink = info.get("default_sink_name") or ""
+        if default_src and not any(m in default_src for m in LIVE_MARKERS):
+            self._saved_default_source = default_src
+        elif not self._saved_default_source:
+            self._saved_default_source = scarlett_src
+
+        hp = default_sink if default_sink and not any(
+            m in default_sink for m in LIVE_MARKERS
+        ) else scarlett_sink
+        self._hp_sink = hp
+        if not hp:
+            self.last_error = "Brak wyjścia na słuchawki (Scarlett / domyślny sink)."
+            self.active = False
+            return False
+
+        # pactl tnie opis na spacji i gubi UTF-8 — tylko ASCII, bez spacji
+        steps: list[tuple[str, list[str]]] = [
+            (
+                "podklad",
+                [
+                    "module-null-sink",
+                    f"sink_name={LIVE_PODKLAD}",
+                    "sink_properties=device.description=Podklad",
+                ],
+            ),
+            (
+                "mix",
+                [
+                    "module-null-sink",
+                    f"sink_name={LIVE_MIX}",
+                    "sink_properties=device.description=LiveMix",
+                ],
+            ),
+            (
+                "live-mic",
+                [
+                    "module-remap-source",
+                    f"source_name={LIVE_MIC}",
+                    f"master={LIVE_MIX}.monitor",
+                    "channels=2",
+                    "channel_map=front-left,front-right",
+                    "source_properties=device.description=Gitara+podklad",
+                ],
+            ),
+        ]
+        for label, args in steps:
+            if self._load_module(*args) is None:
+                self.last_error = f"PipeWire: nie udało się utworzyć «{label}»."
+                self.unload_ours()
+                self.active = False
+                return False
+
+        # Gitara IN3/IN4 — pętla tylko do suwaka głośności; pw-link poniżej jest źródłem prawdy
+        self._start_pw_loopback(
+            "focusrite.ch34",
+            "node.name=focusrite.ch34.cap "
+            f"target.object={scarlett_src} "
+            "audio.position=[AUX2 AUX3] "
+            "media.class=Stream/Input/Audio node.passive=true",
+            "node.name=focusrite.ch34.out "
+            f"target.object={LIVE_MIX} "
+            "audio.position=[FL FR] media.class=Stream/Output/Audio",
+        )
+        # Mic IN1 — osobna pętla, wyciszana guzikiem
+        self._start_pw_loopback(
+            "focusrite.ch1",
+            "node.name=focusrite.ch1.cap "
+            f"target.object={scarlett_src} "
+            "audio.position=[AUX0 AUX0] "
+            "media.class=Stream/Input/Audio node.passive=true",
+            "node.name=focusrite.ch1.out "
+            f"target.object={LIVE_MIX} "
+            "audio.position=[FL FR] media.class=Stream/Output/Audio",
+        )
+
+        self._mod_lb_podklad_live = self._load_module(
+            "module-loopback",
+            f"source={LIVE_PODKLAD}.monitor",
+            f"sink={LIVE_MIX}",
+            "source_dont_move=true",
+            "sink_dont_move=true",
+            "latency_msec=20",
+        )
+        self._mod_lb_podklad_hp = self._load_module(
+            "module-loopback",
+            f"source={LIVE_PODKLAD}.monitor",
+            f"sink={hp}",
+            "source_dont_move=true",
+            "sink_dont_move=true",
+            "latency_msec=20",
+        )
+        if None in (
+            self._mod_lb_podklad_live,
+            self._mod_lb_podklad_hp,
+        ):
+            self.last_error = "PipeWire: nie udało się spiąć pętli odsłuchu."
+            self.unload_ours()
+            self.active = False
+            return False
+
+        self.active = True
+        self.ensure_input_links()
+        self.apply_volumes()
+        run_cmd(["pactl", "set-default-source", LIVE_MIC])
+        self.capture_selected_app(self.selected_app)
+        self.attach_voice_apps()
+        return True
+
+    def set_mic1(self, on: bool) -> None:
+        if not self.active:
+            return
+        if on:
+            _, scarlett_src = self._find_scarlett_nodes()
+            if scarlett_src:
+                self._enable_mic1(scarlett_src)
+                self.apply_volumes()
+        else:
+            self._disable_mic1()
+
+    def disable(self) -> None:
+        self._restore_podklad_streams()
+        saved = self._saved_default_source
+        self.unload_ours()
+        self.active = False
+        self.last_error = ""
+        self._mod_lb_guitar = None
+        self._mod_lb_podklad_live = None
+        self._mod_lb_podklad_hp = None
+        self._mod_lb_mic1 = None
+        self.discord_attached = False
+        if saved and not any(m in saved for m in LIVE_MARKERS):
+            run_cmd(["pactl", "set-default-source", saved])
+
+    def apply_volumes(self) -> None:
+        if not self.active:
+            return
+        # gitara IN3/IN4 — zawsze w miksie
+        self._set_named_sink_input_volume("focusrite.ch34.out", self.guitar_pct)
+        # mic IN1
+        if self.mic1_muted:
+            self._set_named_sink_input_mute("focusrite.ch1.out", True)
+            self._set_named_sink_input_volume("focusrite.ch1.out", 0)
+        else:
+            self._set_named_sink_input_mute("focusrite.ch1.out", False)
+            self._set_named_sink_input_volume("focusrite.ch1.out", 100)
+        self._set_loopback_volume(self._mod_lb_podklad_live, self.podklad_pct)
+
+    def set_mic1_muted(self, muted: bool) -> None:
+        self.mic1_muted = muted
+        if self.active:
+            self.ensure_input_links()
+            self.apply_volumes()
+
+    def ensure_input_links(self) -> None:
+        """Twarde pw-link: gitara IN3/IN4 zawsze, mic IN1 tylko gdy nie wyciszony."""
+        src = self._scarlett_src
+        if not src:
+            _, src = self._find_scarlett_nodes()
+            self._scarlett_src = src
+        if not src:
+            return
+        # gitara → miks (bezpośrednio, niezależnie od pętli)
+        self._link(f"{src}:capture_AUX2", f"{LIVE_MIX}:playback_FL")
+        self._link(f"{src}:capture_AUX3", f"{LIVE_MIX}:playback_FR")
+        # pętla głośności gitary
+        self._link(f"{src}:capture_AUX2", "focusrite.ch34.cap:input_AUX2")
+        self._link(f"{src}:capture_AUX3", "focusrite.ch34.cap:input_AUX3")
+        self._link("focusrite.ch34.out:output_FL", f"{LIVE_MIX}:playback_FL")
+        self._link("focusrite.ch34.out:output_FR", f"{LIVE_MIX}:playback_FR")
+        mic_fl = (f"{src}:capture_AUX0", f"{LIVE_MIX}:playback_FL")
+        mic_fr = (f"{src}:capture_AUX0", f"{LIVE_MIX}:playback_FR")
+        if self.mic1_muted:
+            self._unlink(*mic_fl)
+            self._unlink(*mic_fr)
+        else:
+            self._link(*mic_fl)
+            self._link(*mic_fr)
+
+    def attach_voice_apps(self) -> bool:
+        """Przepnij capture Discord / Firestorm na mikrofon «Gitara+podklad»."""
+        if not self.active:
+            self.discord_attached = False
+            return False
+        sources = {
+            s.get("index"): s.get("name")
+            for s in (pactl_json(["list", "sources"]) or [])
+        }
+        attached = False
+        for so in pactl_json(["list", "source-outputs"]) or []:
+            if not isinstance(so, dict):
+                continue
+            props = so.get("properties") or {}
+            blob = " ".join(
+                str(props.get(k) or "")
+                for k in (
+                    "application.name",
+                    "application.process.binary",
+                    "media.name",
+                    "node.name",
+                )
+            ).lower()
+            if any(
+                x in blob
+                for x in (
+                    "focusrite.",
+                    "loopback",
+                    "helix.cap",
+                    "helix.out",
+                )
+            ):
+                continue
+            if not any(
+                x in blob
+                for x in (
+                    "discord",
+                    "webrtc",
+                    "firestorm",
+                    "slvoice",
+                    "secondlife",
+                    "second life",
+                )
+            ):
+                continue
+            src_name = sources.get(so.get("source"))
+            if src_name == LIVE_MIC:
+                attached = True
+                continue
+            idx = so.get("index")
+            if idx is None:
+                continue
+            run_cmd(["pactl", "move-source-output", str(idx), LIVE_MIC])
+            attached = True
+        self.discord_attached = attached
+        return attached
+
+    def capture_selected_app(self, key: str) -> None:
+        self.selected_app = (key or "").strip().lower()
+        if not self.active:
+            return
+        if not self.selected_app:
+            self._restore_podklad_streams()
+            return
+        sinks = {
+            s.get("index"): s.get("name") for s in (pactl_json(["list", "sinks"]) or [])
+        }
+        keep: set[int] = set()
+        for si in pactl_json(["list", "sink-inputs"]) or []:
+            if not isinstance(si, dict) or not _is_capturable_media(si):
+                continue
+            blob = _stream_blob(si)
+            if self.selected_app not in blob and _app_key(si) != self.selected_app:
+                continue
+            idx = si.get("index")
+            if idx is None:
+                continue
+            idx = int(idx)
+            keep.add(idx)
+            sink_name = sinks.get(si.get("sink"))
+            if sink_name == LIVE_PODKLAD:
+                continue
+            if sink_name and not any(m in str(sink_name) for m in LIVE_MARKERS):
+                self._moved[idx] = str(sink_name)
+            run_cmd(["pactl", "move-sink-input", str(idx), LIVE_PODKLAD])
+        for idx, orig in list(self._moved.items()):
+            if idx in keep:
+                continue
+            if orig and not any(m in orig for m in LIVE_MARKERS):
+                run_cmd(["pactl", "move-sink-input", str(idx), orig])
+            del self._moved[idx]
+
+    def unload_ours(self) -> None:
+        for proc in self._procs:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        for proc in self._procs:
+            try:
+                proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        self._procs = []
+        run_cmd(["pkill", "-f", "pw-loopback -n focusrite."])
+        code, out, _ = run_cmd(["pactl", "list", "short", "modules"])
+        if code != 0:
+            return
+        ids: list[str] = []
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 2:
+                continue
+            blob = "\t".join(parts[1:])
+            if any(m in blob for m in LIVE_MARKERS):
+                ids.append(parts[0])
+        for mid in reversed(ids):
+            run_cmd(["pactl", "unload-module", mid])
+
+    def _enable_mic1(self, scarlett_src: str) -> bool:
+        if self._source_exists(LIVE_MIC1) and self._mod_lb_mic1 is not None:
+            return True
+        self._disable_mic1()
+        if (
+            self._load_module(
+                "module-remap-source",
+                f"source_name={LIVE_MIC1}",
+                f"master={scarlett_src}",
+                "channels=2",
+                "master_channel_map=aux0,aux0",
+                "channel_map=front-left,front-right",
+                "source_properties=device.description=Mic1-live",
+            )
+            is None
+        ):
+            return False
+        self._mod_lb_mic1 = self._load_module(
+            "module-loopback",
+            f"source={LIVE_MIC1}",
+            f"sink={LIVE_MIX}",
+            "source_dont_move=true",
+            "sink_dont_move=true",
+            "latency_msec=20",
+        )
+        return self._mod_lb_mic1 is not None
+
+    def _disable_mic1(self) -> None:
+        code, out, _ = run_cmd(["pactl", "list", "short", "modules"])
+        if code != 0:
+            self._mod_lb_mic1 = None
+            return
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 2:
+                continue
+            blob = "\t".join(parts[1:])
+            if LIVE_MIC1 in blob:
+                run_cmd(["pactl", "unload-module", parts[0]])
+        self._mod_lb_mic1 = None
+
+    def _restore_podklad_streams(self) -> None:
+        fallback = self._hp_sink
+        if not fallback or any(m in str(fallback) for m in LIVE_MARKERS):
+            info = pactl_json(["info"]) or {}
+            fallback = info.get("default_sink_name")
+        if not fallback or any(m in str(fallback) for m in LIVE_MARKERS):
+            fallback, _ = self._find_scarlett_nodes()
+        for idx, orig in list(self._moved.items()):
+            dest = orig if orig and not any(m in orig for m in LIVE_MARKERS) else fallback
+            if dest:
+                run_cmd(["pactl", "move-sink-input", str(idx), dest])
+        self._moved.clear()
+        if not fallback:
+            return
+        sinks = {s.get("index"): s.get("name") for s in (pactl_json(["list", "sinks"]) or [])}
+        for si in pactl_json(["list", "sink-inputs"]) or []:
+            if not isinstance(si, dict):
+                continue
+            if sinks.get(si.get("sink")) != LIVE_PODKLAD:
+                continue
+            if _is_our_loopback(si):
+                continue
+            idx = si.get("index")
+            if idx is None:
+                continue
+            run_cmd(["pactl", "move-sink-input", str(idx), fallback])
+
+    def _captured_labels(self) -> list[str]:
+        sinks = {s.get("index"): s.get("name") for s in (pactl_json(["list", "sinks"]) or [])}
+        labels: list[str] = []
+        for si in pactl_json(["list", "sink-inputs"]) or []:
+            if not isinstance(si, dict):
+                continue
+            if sinks.get(si.get("sink")) != LIVE_PODKLAD:
+                continue
+            if _is_our_loopback(si):
+                continue
+            labels.append(_stream_label(si))
+        return labels
+
+    def _find_scarlett_nodes(self) -> tuple[Optional[str], Optional[str]]:
+        sink_name: Optional[str] = None
+        src_name: Optional[str] = None
+        for s in pactl_json(["list", "sinks"]) or []:
+            name = str(s.get("name") or "")
+            desc = str(s.get("description") or "")
+            if "Focusrite" in name or "Scarlett" in name or "Focusrite" in desc or "Scarlett" in desc:
+                sink_name = name
+                break
+        for s in pactl_json(["list", "sources"]) or []:
+            name = str(s.get("name") or "")
+            if "monitor" in name:
+                continue
+            if "Focusrite" in name or "Scarlett" in name:
+                src_name = name
+                break
+        return sink_name, src_name
+
+    def _source_exists(self, name: str) -> bool:
+        for s in pactl_json(["list", "sources"]) or []:
+            if s.get("name") == name:
+                return True
+        return False
+
+    def _start_pw_loopback(self, name: str, cap_props: str, play_props: str) -> bool:
+        try:
+            proc = subprocess.Popen(
+                [
+                    "pw-loopback",
+                    "-n",
+                    name,
+                    f"--capture-props={cap_props}",
+                    f"--playback-props={play_props}",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except FileNotFoundError:
+            return False
+        self._procs.append(proc)
+        return proc.poll() is None
+
+    def _load_module(self, *args: str) -> Optional[int]:
+        code, out, err = run_cmd(["pactl", "load-module", *args], timeout=5.0)
+        if code != 0:
+            print(f"pactl load-module {' '.join(args)}: {err}", file=sys.stderr)
+            return None
+        try:
+            return int(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return None
+
+    def _set_loopback_volume(self, module_id: Optional[int], pct: float) -> None:
+        if module_id is None:
+            return
+        pct = max(0.0, min(100.0, pct))
+        want = str(module_id)
+        for si in pactl_json(["list", "sink-inputs"]) or []:
+            if not isinstance(si, dict):
+                continue
+            props = si.get("properties") or {}
+            owner = si.get("owner_module")
+            if str(props.get("pulse.module.id") or "") != want and str(owner) != want:
+                continue
+            idx = si.get("index")
+            if idx is None:
+                continue
+            run_cmd(["pactl", "set-sink-input-volume", str(idx), f"{pct:.0f}%"])
+            return
+
+    def _set_named_sink_input_volume(self, node_name: str, pct: float) -> None:
+        pct = max(0.0, min(150.0, pct))
+        for si in pactl_json(["list", "sink-inputs"]) or []:
+            if not isinstance(si, dict):
+                continue
+            props = si.get("properties") or {}
+            if node_name not in str(props.get("node.name") or ""):
+                continue
+            idx = si.get("index")
+            if idx is None:
+                continue
+            run_cmd(["pactl", "set-sink-input-volume", str(idx), f"{pct:.0f}%"])
+            return
+
+    def _set_named_sink_input_mute(self, node_name: str, muted: bool) -> None:
+        for si in pactl_json(["list", "sink-inputs"]) or []:
+            if not isinstance(si, dict):
+                continue
+            props = si.get("properties") or {}
+            if node_name not in str(props.get("node.name") or ""):
+                continue
+            idx = si.get("index")
+            if idx is None:
+                continue
+            run_cmd(
+                ["pactl", "set-sink-input-mute", str(idx), "1" if muted else "0"]
+            )
+            return
+
+    def _link(self, src_port: str, dst_port: str) -> None:
+        run_cmd(["pw-link", src_port, dst_port])
+
+    def _unlink(self, src_port: str, dst_port: str) -> None:
+        run_cmd(["pw-link", "-d", src_port, dst_port])
 
 
 # --- StatusNotifierItem (tray) ----------------------------------------------
@@ -307,6 +1086,7 @@ class TrayHelperProcess:
         on_quit: Callable[[], None],
         on_mute_mic1: Callable[[], None],
         on_mute_mic2: Callable[[], None],
+        on_live: Callable[[], None],
         on_scroll: Callable[[int], None],
     ):
         import threading
@@ -315,6 +1095,7 @@ class TrayHelperProcess:
         self._on_quit = on_quit
         self._on_mute_mic1 = on_mute_mic1
         self._on_mute_mic2 = on_mute_mic2
+        self._on_live = on_live
         self._on_scroll = on_scroll
         self._proc: Optional[subprocess.Popen] = None
         self._alive = True
@@ -434,6 +1215,8 @@ class TrayHelperProcess:
                     GLib.idle_add(self._on_mute_mic1)
                 elif msg == "MUTE2":
                     GLib.idle_add(self._on_mute_mic2)
+                elif msg == "LIVE":
+                    GLib.idle_add(self._on_live)
                 elif msg == "SCROLL up":
                     GLib.idle_add(self._on_scroll, 3)
                 elif msg == "SCROLL down":
@@ -500,6 +1283,7 @@ class TrayIcon:
         on_quit: Callable[[], None],
         on_mute_mic1: Callable[[], None],
         on_mute_mic2: Callable[[], None],
+        on_live: Callable[[], None],
         on_scroll: Callable[[int], None],
         icon_name: str = "audio-input-microphone",
     ):
@@ -511,6 +1295,7 @@ class TrayIcon:
         self._on_quit = on_quit
         self._on_mute_mic1 = on_mute_mic1
         self._on_mute_mic2 = on_mute_mic2
+        self._on_live = on_live
         self._on_scroll = on_scroll
         self._menu_rev = 1
         self._bus_name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"
@@ -707,7 +1492,9 @@ class TrayIcon:
             (3, p("Wycisz / włącz Mic 1")),
             (4, p("Wycisz / włącz Mic 2")),
             (5, p("", sep=True)),
-            (6, p("Zakończ")),
+            (6, p("Transmisja na żywo")),
+            (7, p("", sep=True)),
+            (8, p("Zakończ")),
         ]
 
     def _layout_variant(self) -> GLib.Variant:
@@ -781,6 +1568,8 @@ class TrayIcon:
         elif iid == 4:
             GLib.idle_add(self._on_mute_mic2)
         elif iid == 6:
+            GLib.idle_add(self._on_live)
+        elif iid == 8:
             GLib.idle_add(self._on_quit)
 
 
@@ -809,6 +1598,7 @@ window { background-color: #1a1b1e; }
 .hint { color: #8b9199; font-size: 0.82em; }
 .status-ok { color: #7ee787; }
 .status-err { color: #f85149; }
+.live-on { color: #ff7b72; font-weight: 600; }
 .big-scale trough { min-height: 10px; border-radius: 5px; }
 """
 
@@ -1006,11 +1796,14 @@ class MonitorWindow(Adw.ApplicationWindow):
         self._updating = False
         self._quit_requested = False
         self._size_fitted = False
+        self.live = LiveMix()
+        self._settings = load_settings()
 
         self._build()
         self._apply_css()
         self._connect_device()
         GLib.timeout_add(1500, self._poll_refresh)
+        GLib.idle_add(self._restore_live_settings)
 
         # Zamknięcie okna → tray (nie wychodź)
         self.connect("close-request", self._on_close_request)
@@ -1120,7 +1913,8 @@ class MonitorWindow(Adw.ApplicationWindow):
 
         hint_ch = Gtk.Label(
             label="Kanał 3 → tylko lewe ucho · kanał 4 → tylko prawe. "
-            "Bez mieszania z Mic 1/2. Typowo Line 6 Helix na IN3/IN4.",
+            "To tylne gniazda jack Line. Helix po XLR z przodu odsłuchujesz "
+            "suwakami Mic 1 / Mic 2.",
             xalign=0,
             wrap=True,
         )
@@ -1147,6 +1941,71 @@ class MonitorWindow(Adw.ApplicationWindow):
             pan="right",
         )
         ch_card.append(self.ch4.box)
+
+        # --- Transmisja na żywo (Discord / Second Life) ---
+        live_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        live_card.add_css_class("card")
+        main.append(live_card)
+
+        live_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        lab_live = Gtk.Label(label="Transmisja na Discord / Second Life", xalign=0)
+        lab_live.add_css_class("section-label")
+        lab_live.set_hexpand(True)
+        live_head.append(lab_live)
+        self.live_switch = Gtk.Switch()
+        self.live_switch.set_valign(Gtk.Align.CENTER)
+        self.live_switch.set_tooltip_text(
+            "Wirtualny mikrofon: IN1+IN3+IN4 plus wybrana aplikacja"
+        )
+        self.live_switch.connect("notify::active", self._on_live_switch)
+        live_head.append(self.live_switch)
+        live_card.append(live_head)
+
+        hint_live = Gtk.Label(
+            label="Gitara z wejść 3 i 4 idzie do Discorda zawsze (Mix C/D → USB 1/2) "
+            "— nie trzeba włączać tego przełącznika. Przełącznik dokłada podkład "
+            "z Brave/VLC. W Discordzie: urządzenie = Scarlett, wyłącz Krisp i "
+            "tłumienie szumów (inaczej gitara znika jako „szum”).",
+            xalign=0,
+            wrap=True,
+        )
+        hint_live.add_css_class("hint")
+        live_card.append(hint_live)
+
+        self.live_status = Gtk.Label(xalign=0, wrap=True)
+        self.live_status.add_css_class("hint")
+        live_card.append(self.live_status)
+
+        self.live_mic_mute = Gtk.ToggleButton(label="Włącz mikrofon (kanał 1)")
+        self.live_mic_mute.set_active(True)  # active = wyciszony
+        self.live_mic_mute.set_tooltip_text(
+            "Kanał 1 na Discordzie. Gitara (3/4) gra niezależnie."
+        )
+        self.live_mic_mute.connect("toggled", self._on_live_mic_mute)
+        live_card.append(self.live_mic_mute)
+
+        app_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        app_lab = Gtk.Label(label="Podkład z aplikacji:", xalign=0)
+        app_lab.add_css_class("mic-title")
+        app_row.append(app_lab)
+        self.live_app = Gtk.ComboBoxText()
+        self.live_app.set_hexpand(True)
+        self.live_app.append("", "— brak (tylko gitara) —")
+        self.live_app.append("brave", "Brave")
+        self.live_app.set_active_id("brave")
+        self.live_app.connect("changed", self._on_live_app)
+        app_row.append(self.live_app)
+        live_card.append(app_row)
+
+        g_box, self.live_guitar_scale, self.live_guitar_db = self._make_live_slider(
+            "Gitara (kanały 3 i 4)", self._on_live_guitar_vol
+        )
+        live_card.append(g_box)
+
+        p_box, self.live_podklad_scale, self.live_podklad_db = self._make_live_slider(
+            "Podkład (wybrana aplikacja)", self._on_live_podklad_vol
+        )
+        live_card.append(p_box)
 
         # --- PC ---
         pc_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -1199,7 +2058,7 @@ class MonitorWindow(Adw.ApplicationWindow):
         hp_card.append(self.hp_mute)
 
         foot = Gtk.Label(
-            label="Tray: LPM = pokaż/ukryj · scroll = Mic 1 · menu = mute / wyjście. "
+            label="Tray: LPM = pokaż/ukryj · scroll = Mic 1 · menu = mute / transmisja / wyjście. "
             "Gain wejścia = pokrętło na Scarlett.",
             xalign=0,
             wrap=True,
@@ -1207,6 +2066,205 @@ class MonitorWindow(Adw.ApplicationWindow):
         foot.add_css_class("hint")
         foot.set_margin_top(8)
         main.append(foot)
+
+    def _make_live_slider(
+        self, title: str, on_change: Callable[[Gtk.Scale], None]
+    ) -> tuple[Gtk.Box, Gtk.Scale, Gtk.Label]:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        lab = Gtk.Label(label=title, xalign=0)
+        lab.add_css_class("mic-title")
+        box.append(lab)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        scale.set_draw_value(False)
+        scale.set_hexpand(True)
+        scale.add_css_class("big-scale")
+        scale.set_value(100)
+        scale.connect("value-changed", on_change)
+        row.append(scale)
+        db = Gtk.Label(label="100%")
+        db.add_css_class("db-value")
+        row.append(db)
+        box.append(row)
+        return box, scale, db
+
+    def _restore_live_settings(self) -> bool:
+        s = self._settings
+        self._updating = True
+        try:
+            self._refresh_app_combo(preferred=str(s.get("live_app") or "brave"))
+            self.live_guitar_scale.set_value(float(s.get("live_guitar_pct", 100)))
+            self.live_podklad_scale.set_value(float(s.get("live_podklad_pct", 80)))
+            muted = bool(s.get("live_mic1_muted", True))
+            self.live_mic_mute.set_active(muted)
+            self.live_mic_mute.set_label(
+                "Włącz mikrofon (kanał 1)" if muted else "Wycisz mikrofon (kanał 1)"
+            )
+        finally:
+            self._updating = False
+        self._update_live_status()
+        self._apply_discord_usb_send()
+        if s.get("live_enabled"):
+            self.live_switch.set_active(True)
+        return False
+
+    def _apply_discord_usb_send(self) -> None:
+        if not self.mixer:
+            return
+        muted = bool(self.live_mic_mute.get_active())
+        self.mixer.ensure_discord_usb_send(mic1=not muted)
+
+    def _live_settings_snapshot(self) -> dict[str, Any]:
+        return {
+            "live_enabled": bool(self.live_switch.get_active()),
+            "live_app": self.live_app.get_active_id() or "",
+            "live_guitar_pct": float(self.live_guitar_scale.get_value()),
+            "live_podklad_pct": float(self.live_podklad_scale.get_value()),
+            "live_mic1_muted": bool(self.live_mic_mute.get_active()),
+        }
+
+    def _save_live_settings(self) -> None:
+        save_settings(self._live_settings_snapshot())
+
+    def _selected_app(self) -> str:
+        return self.live_app.get_active_id() or ""
+
+    def _live_enable_kwargs(self) -> dict[str, Any]:
+        return dict(
+            mixer=self.mixer,
+            default_mic=True,
+            selected_app=self._selected_app(),
+            guitar_pct=self.live_guitar_scale.get_value(),
+            podklad_pct=self.live_podklad_scale.get_value(),
+            mic1_muted=bool(self.live_mic_mute.get_active()),
+        )
+
+    def _refresh_app_combo(self, preferred: Optional[str] = None) -> None:
+        apps = list_playback_apps()
+        keys = [k for k, _ in apps]
+        current = preferred if preferred is not None else (self.live_app.get_active_id() or "")
+        if keys == getattr(self, "_app_combo_keys", None) and (
+            not current or current == "" or current in keys or current == self.live_app.get_active_id()
+        ):
+            return
+        self._app_combo_keys = keys
+        was_updating = self._updating
+        self._updating = True
+        self.live_app.remove_all()
+        self.live_app.append("", "— brak (tylko gitara) —")
+        for key, label in apps:
+            self.live_app.append(key, label)
+        if current and current not in keys and current != "":
+            self.live_app.append(current, current)
+        self.live_app.set_active_id(current if current else "")
+        self._updating = was_updating
+
+    def _update_live_status(self) -> None:
+        self.live.selected_app = self._selected_app()
+        text = self.live.status_line()
+        self.live_status.set_text(text)
+        self.live_status.remove_css_class("live-on")
+        self.live_status.remove_css_class("status-ok")
+        self.live_status.remove_css_class("status-err")
+        if self.live.last_error:
+            self.live_status.add_css_class("status-err")
+        elif self.live.active:
+            self.live_status.add_css_class("live-on")
+
+    def toggle_live(self) -> None:
+        self.live_switch.set_active(not self.live_switch.get_active())
+
+    def _on_live_switch(self, switch: Gtk.Switch, *_args) -> None:
+        if self._updating:
+            return
+        if switch.get_active():
+            ok = self.live.enable(**self._live_enable_kwargs())
+            if not ok:
+                self._updating = True
+                switch.set_active(False)
+                self._updating = False
+            else:
+                self.live.capture_selected_app(self._selected_app())
+                self.live.attach_voice_apps()
+        else:
+            self.live.disable()
+        self._update_live_status()
+        self._update_tray_tooltip()
+        self._save_live_settings()
+
+    def _on_live_option(self, *_args) -> None:
+        if self._updating:
+            return
+        if self.live.active:
+            run_cmd(["pactl", "set-default-source", LIVE_MIC])
+        self._save_live_settings()
+        self._update_live_status()
+
+    def _on_live_mic_mute(self, btn: Gtk.ToggleButton) -> None:
+        if self._updating:
+            return
+        muted = bool(btn.get_active())
+        btn.set_label(
+            "Włącz mikrofon (kanał 1)" if muted else "Wycisz mikrofon (kanał 1)"
+        )
+        self.live.set_mic1_muted(muted)
+        self._apply_discord_usb_send()
+        self._save_live_settings()
+        self._update_live_status()
+
+    def _on_live_app(self, *_args) -> None:
+        if self._updating:
+            return
+        if self.live.active:
+            self.live.capture_selected_app(self._selected_app())
+        self._save_live_settings()
+        self._update_live_status()
+
+    def _on_live_guitar_vol(self, scale: Gtk.Scale) -> None:
+        pct = scale.get_value()
+        self.live_guitar_db.set_text(f"{pct:.0f}%")
+        if self._updating:
+            return
+        self.live.guitar_pct = pct
+        self.live.apply_volumes()
+        self._save_live_settings()
+
+    def _on_live_podklad_vol(self, scale: Gtk.Scale) -> None:
+        pct = scale.get_value()
+        self.live_podklad_db.set_text(f"{pct:.0f}%")
+        if self._updating:
+            return
+        self.live.podklad_pct = pct
+        self.live.apply_volumes()
+        self._save_live_settings()
+
+    def _tick_live(self) -> None:
+        if not self.live_switch.get_active():
+            if self.live.active:
+                self.live.disable()
+                self._update_live_status()
+            return
+        if not self.live.active or not self.live.is_graph_up():
+            # PipeWire mógł zginąć — odtwórz graf
+            ok = self.live.enable(**self._live_enable_kwargs())
+            if not ok:
+                self._updating = True
+                self.live_switch.set_active(False)
+                self._updating = False
+                self._update_live_status()
+                return
+        self._refresh_app_combo()
+        self.live.capture_selected_app(self._selected_app())
+        self.live.ensure_input_links()
+        self.live.attach_voice_apps()
+        run_cmd(["pactl", "set-default-source", LIVE_MIC])
+        dragging = bool(
+            self.live_guitar_scale.get_state_flags() & Gtk.StateFlags.ACTIVE
+            or self.live_podklad_scale.get_state_flags() & Gtk.StateFlags.ACTIVE
+        )
+        if not dragging:
+            self.live.apply_volumes()
+        self._update_live_status()
 
     def _on_map_fit_size(self, *_args) -> None:
         """Dopasuj wysokość okna do treści — bez paska przewijania."""
@@ -1406,6 +2464,9 @@ class MonitorWindow(Adw.ApplicationWindow):
                     self._refresh_from_hw()
         elif not self.mixer:
             self._connect_device()
+        if self.mixer and self.mixer.get_enum_item("PCM 01") != "Mix C":
+            self._apply_discord_usb_send()
+        self._tick_live()
         return True
 
     def _update_tray_tooltip(self) -> None:
@@ -1419,9 +2480,10 @@ class MonitorWindow(Adw.ApplicationWindow):
         m2 = self.mic2.get_percent()
         c3 = self.ch3.get_percent()
         c4 = self.ch4.get_percent()
+        live = "  ·  LIVE" if self.live.active else ""
         tip = (
             f"Mic1: {m1:.0f}%  ·  Mic2: {m2:.0f}%  ·  "
-            f"CH3: {c3:.0f}%  ·  CH4: {c4:.0f}%"
+            f"CH3: {c3:.0f}%  ·  CH4: {c4:.0f}%{live}"
         )
         self.app_ref.tray.set_tooltip(tip)
         if m1 <= 0.5 and m2 <= 0.5:
@@ -1474,10 +2536,13 @@ class MonitorApp(Adw.Application):
     def __init__(self):
         super().__init__(
             application_id="dev.gorian.focusrite-monitor",
-            flags=Gio.ApplicationFlags.FLAGS_NONE,
+            flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
         )
         self.tray: Optional[TrayIcon] = None
         self._window: Optional[MonitorWindow] = None
+
+    def do_startup(self) -> None:  # noqa: N802
+        Adw.Application.do_startup(self)
         self.hold()  # trzymaj proces przy ukrytym oknie
 
     def do_activate(self) -> None:  # noqa: N802
@@ -1493,6 +2558,7 @@ class MonitorApp(Adw.Application):
             on_quit=self.quit_app,
             on_mute_mic1=self._tray_mute1,
             on_mute_mic2=self._tray_mute2,
+            on_live=self._tray_live,
             on_scroll=self._tray_scroll,
         )
         # 1) GTK3 StatusIcon — Tray Icons Reloaded (GNOME Wayland)
@@ -1528,11 +2594,20 @@ class MonitorApp(Adw.Application):
         if self._window:
             self._window.toggle_mic2_mute()
 
+    def _tray_live(self) -> None:
+        if self._window:
+            self._window.toggle_live()
+
     def _tray_scroll(self, delta: int) -> None:
         if self._window:
             self._window.scroll_mic1(delta)
 
     def quit_app(self) -> None:
+        if self._window:
+            try:
+                self._window.live.disable()
+            except Exception:
+                pass
         if self.tray:
             self.tray.destroy()
             self.tray = None
@@ -1542,7 +2617,35 @@ class MonitorApp(Adw.Application):
         self.quit()
 
 
+def _acquire_instance_lock() -> Optional[int]:
+    path = os.path.join(
+        os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "focusrite-monitor.lock"
+    )
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    try:
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode())
+    except OSError:
+        pass
+    return fd
+
+
 def main() -> int:
+    lock_fd = _acquire_instance_lock()
+    if lock_fd is None:
+        run_cmd(
+            ["gapplication", "launch", "dev.gorian.focusrite-monitor"],
+            timeout=3.0,
+        )
+        print("Focusrite Monitor już działa.", file=sys.stderr)
+        return 0
+    # lock_fd musi żyć do końca procesu
+    os.environ["FOCUSRITE_MONITOR_LOCK_FD"] = str(lock_fd)
     try:
         Adw.init()
         Adw.StyleManager.get_default().set_color_scheme(

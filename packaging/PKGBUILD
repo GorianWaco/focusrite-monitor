@@ -7,13 +7,13 @@
 #   ../install.sh
 
 pkgname=focusrite-monitor
-pkgver=1.2.0
+pkgver=1.7.0
 pkgrel=1
-pkgdesc="Sterowanie głośnością odsłuchu mikrofonu Focusrite Scarlett (ALSA)"
+pkgdesc="Odsłuch Scarlett i transmisja gitary z podkładem (Discord / Second Life)"
 arch=('any')
 url="https://local/focusrite-monitor"
 license=('MIT')
-depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'gtk3' 'alsa-utils')
+depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'gtk3' 'alsa-utils' 'pipewire-pulse')
 # Źródła lokalne — katalog nadrzędny projektu (bez pobierania)
 source=()
 sha256sums=()
@@ -40,8 +40,8 @@ Version=1.0
 Type=Application
 Name=Focusrite Monitor
 Name[pl]=Focusrite Monitor
-Comment=Control Focusrite Scarlett mic monitor mix volume
-Comment[pl]=Sterowanie głośnością odsłuchu mikrofonu Focusrite Scarlett
+Comment=Focusrite Scarlett monitor mix and live guitar+backing virtual mic
+Comment[pl]=Odsłuch Scarlett i transmisja gitary z podkładem na Discord / Second Life
 Exec=/usr/bin/${pkgname}
 Icon=${pkgname}
 Terminal=false

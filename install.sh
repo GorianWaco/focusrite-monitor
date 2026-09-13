@@ -7,7 +7,7 @@ set -euo pipefail
 
 APP_ID="focusrite-monitor"
 APP_NAME="Focusrite Monitor"
-VERSION="1.2.3"
+VERSION="1.7.0"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="user"
@@ -72,7 +72,7 @@ echo
 
 # Zależności (tylko ostrzeżenie)
 missing=()
-for cmd in python3 amixer; do
+for cmd in python3 amixer pactl; do
   command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
 done
 python3 -c "import gi; gi.require_version('Gtk','4.0'); gi.require_version('Adw','1')" 2>/dev/null \
@@ -83,7 +83,7 @@ python3 -c "import gi; gi.require_version('Gtk','3.0')" 2>/dev/null \
 if [[ ${#missing[@]} -gt 0 ]]; then
   echo "⚠  Brakujące zależności (instalacja i tak przejdzie):"
   for m in "${missing[@]}"; do echo "    - $m"; done
-  echo "    Arch/CachyOS: sudo pacman -S python-gobject gtk4 libadwaita gtk3 alsa-utils"
+  echo "    Arch/CachyOS: sudo pacman -S python-gobject gtk4 libadwaita gtk3 alsa-utils pipewire-pulse"
   echo
 fi
 
@@ -163,13 +163,13 @@ Name=${APP_NAME}
 Name[pl]=Focusrite Monitor
 GenericName=Microphone Monitor
 GenericName[pl]=Odsłuch mikrofonu
-Comment=Control Focusrite Scarlett mic monitor mix volume
-Comment[pl]=Sterowanie głośnością odsłuchu mikrofonu Focusrite Scarlett
+Comment=Focusrite Scarlett monitor mix and live guitar+backing virtual mic
+Comment[pl]=Odsłuch Scarlett i transmisja gitary z podkładem na Discord / Second Life
 Exec=${WRAPPER}
 Icon=${ICON_DESKTOP}
 Terminal=false
 Categories=AudioVideo;Audio;Mixer;
-Keywords=focusrite;scarlett;monitor;microphone;mic;alsa;odsłuch;
+Keywords=focusrite;scarlett;monitor;microphone;mic;alsa;odsłuch;discord;guitar;podkład;
 StartupNotify=true
 StartupWMClass=focusrite-monitor
 X-GNOME-UsesNotifications=false

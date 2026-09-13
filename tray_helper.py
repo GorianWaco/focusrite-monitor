@@ -6,7 +6,7 @@ Wszystkie wywołania GTK idą przez GLib.idle_add (główny wątek).
 Aktualizacja tooltip/ikony z wątku stdin bez tego = abort Cairo.
 
 Protokół stdin/stdout (linia = komenda):
-  OUT → parent: CLICK, MUTE1, MUTE2, SCROLL up|down, QUIT, READY ...
+  OUT → parent: CLICK, MUTE1, MUTE2, LIVE, SCROLL up|down, QUIT, READY ...
   parent → IN: TOOLTIP <text>, ICON <path-or-name>, EXIT
 """
 
@@ -104,6 +104,8 @@ def main() -> int:
             None,
             ("Wycisz / włącz Mic 1", lambda *_: emit("MUTE1")),
             ("Wycisz / włącz Mic 2", lambda *_: emit("MUTE2")),
+            None,
+            ("Transmisja na żywo", lambda *_: emit("LIVE")),
             None,
             ("Zakończ", lambda *_: emit("QUIT")),
         ]
