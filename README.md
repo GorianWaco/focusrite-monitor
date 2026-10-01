@@ -102,7 +102,9 @@ Program (odpowiednik Focusrite Control) wkłada gitarę do miksu USB:
 - **PCM 01 = Mix C**, **PCM 02 = Mix D**
 - bez powrotu dźwięku z komputera (żeby nie było pętli)
 
-To działa **zawsze**, nawet z wyłączoną „Transmisją na żywo”. W Discordzie urządzenie wejściowe = **Scarlett 8i6**. Wyłącz Krisp / tłumienie szumów — inaczej gitara znika jako szum.
+To działa **zawsze**, nawet z wyłączoną „Transmisją na żywo”. Mikrofon (IN1) musi być w Mix C/D — skrypt `scarlett-discord-mic` (usługa użytkownika) wstawia go tam i wystawia stereo **`Scarlett Discord (mic)`**, żeby Discord nie zgniatał 10 kanałów USB do ciszy.
+
+W Discordzie urządzenie wejściowe = **Scarlett Discord (mic)** albo **Scarlett 8i6**. Wyłącz Krisp / tłumienie szumów — inaczej gitara znika jako szum.
 
 Suche IN3/IN4 zostają na PCM 03/04 dla DAW.
 

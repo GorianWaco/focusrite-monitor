@@ -190,7 +190,7 @@ class AlsaMixer:
         (+ opcjonalnie mic IN1), bez powrotu PC — żeby nie było pętli.
         """
         g = max(0.0, min(100.0, guitar_pct))
-        mic = 87.0 if mic1 else 0.0
+        mic = 95.0 if mic1 else 0.0
         # Mix C = lewy (IN3) + mic; Mix D = prawy (IN4) + mic
         # (suma L+R na obu kanałach przebija 0 dBFS)
         self.set_volume_percent("Mix C Input 03", g)  # Analogue 3
@@ -287,6 +287,7 @@ def load_settings() -> dict[str, Any]:
         "live_app": "brave",
         "live_guitar_pct": 100.0,
         "live_podklad_pct": 80.0,
+        "live_mic1_muted": False,
     }
     path = settings_path()
     try:
@@ -1976,8 +1977,8 @@ class MonitorWindow(Adw.ApplicationWindow):
         self.live_status.add_css_class("hint")
         live_card.append(self.live_status)
 
-        self.live_mic_mute = Gtk.ToggleButton(label="Włącz mikrofon (kanał 1)")
-        self.live_mic_mute.set_active(True)  # active = wyciszony
+        self.live_mic_mute = Gtk.ToggleButton(label="Wycisz mikrofon (kanał 1)")
+        self.live_mic_mute.set_active(False)  # active = wyciszony
         self.live_mic_mute.set_tooltip_text(
             "Kanał 1 na Discordzie. Gitara (3/4) gra niezależnie."
         )
@@ -2095,7 +2096,7 @@ class MonitorWindow(Adw.ApplicationWindow):
             self._refresh_app_combo(preferred=str(s.get("live_app") or "brave"))
             self.live_guitar_scale.set_value(float(s.get("live_guitar_pct", 100)))
             self.live_podklad_scale.set_value(float(s.get("live_podklad_pct", 80)))
-            muted = bool(s.get("live_mic1_muted", True))
+            muted = bool(s.get("live_mic1_muted", False))
             self.live_mic_mute.set_active(muted)
             self.live_mic_mute.set_label(
                 "Włącz mikrofon (kanał 1)" if muted else "Wycisz mikrofon (kanał 1)"

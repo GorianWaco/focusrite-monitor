@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Put the Scarlett 8i6 mic on USB 1/2 (what Discord records) and expose a
+# stereo Pulse source so WebRTC does not downmix the 10-channel device.
+set -euo pipefail
+
+CARD=""
+while read -r line; do
+  case "$line" in
+    *Scarlett*|*Focusrite*)
+      CARD="${line#card }"
+      CARD="${CARD%%:*}"
+      break
+      ;;
+  esac
+done < <(aplay -l 2>/dev/null)
+
+if [[ -z "${CARD}" ]]; then
+  echo "Scarlett not found" >&2
+  exit 0
+fi
+
+# Discord records AUX0/AUX1 = PCM 01/02. Hardware Mix C/D is the USB send.
+# Input 01 = Analogue 1 (mic). 95% matches Mix A headphone send (~+7.5 dB).
+amixer -c "$CARD" -q sset "PCM 01" "Mix C" || true
+amixer -c "$CARD" -q sset "PCM 02" "Mix D" || true
+amixer -c "$CARD" -q sset "Mix C Input 01" "95%" || true
+amixer -c "$CARD" -q sset "Mix D Input 01" "95%" || true
+
+MASTER=""
+for _ in $(seq 1 40); do
+  MASTER="$(pactl list short sources 2>/dev/null | awk '/Focusrite_Scarlett.*multichannel-input/{print $2; exit}')"
+  [[ -n "$MASTER" ]] && break
+  sleep 0.25
+done
+if [[ -z "$MASTER" ]]; then
+  echo "Scarlett capture source not ready" >&2
+  exit 0
+fi
+
+NAME="scarlett-discord-mic"
+DESC="Scarlett Discord (mic)"
+if ! pactl list short sources 2>/dev/null | awk '{print $2}' | grep -qx "$NAME"; then
+  pactl load-module module-remap-source \
+    source_name="$NAME" \
+    master="$MASTER" \
+    master_channel_map=aux0,aux1 \
+    channel_map=front-left,front-right \
+    remix=no \
+    source_properties="device.description=${DESC} device.class=sound" \
+    >/dev/null
+fi
+
+pactl set-default-source "$NAME" || true
+pactl set-source-mute "$NAME" 0 || true
+
+# If Discord is already in a call, move its capture onto the stereo mic.
+while read -r idx; do
+  [[ -n "$idx" ]] || continue
+  pactl move-source-output "$idx" "$NAME" 2>/dev/null || true
+done < <(pactl list source-outputs 2>/dev/null | awk '
+  /^Source Output #/{id=$3; gsub("#","",id); name=""}
+  /application.process.binary = "Discord"/{print id}
+  /application.name = "WEBRTC VoiceEngine"/{print id}
+')
+
+echo "Discord mic: $NAME ← Mix C/D (Analogue 1) on card $CARD"

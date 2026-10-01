@@ -7,7 +7,7 @@ set -euo pipefail
 
 APP_ID="focusrite-monitor"
 APP_NAME="Focusrite Monitor"
-VERSION="1.7.0"
+VERSION="1.7.1"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="user"
@@ -146,6 +146,34 @@ else
 exec python3 "${APP_DIR}/focusrite_monitor.py" "\$@"
 EOF
   chmod 755 "$WRAPPER"
+fi
+
+if [[ -f "${SCRIPT_DIR}/scarlett-discord-mic" ]]; then
+  echo "→ Discord mic: ${BIN_DIR}/scarlett-discord-mic"
+  run install -m 755 "${SCRIPT_DIR}/scarlett-discord-mic" "${BIN_DIR}/scarlett-discord-mic"
+fi
+
+if [[ "$MODE" == "user" && "$DRY_RUN" -eq 0 && -x "${BIN_DIR}/scarlett-discord-mic" ]]; then
+  UNIT_DIR="${HOME}/.config/systemd/user"
+  UNIT="${UNIT_DIR}/scarlett-discord-mic.service"
+  echo "→ usługa użytkownika: ${UNIT}"
+  mkdir -p "$UNIT_DIR"
+  cat > "$UNIT" <<EOF
+[Unit]
+Description=Scarlett Discord microphone (Mix C/D + stereo remap)
+After=pipewire-pulse.service
+Wants=pipewire-pulse.service
+
+[Service]
+Type=oneshot
+ExecStart=${BIN_DIR}/scarlett-discord-mic
+RemainAfterExit=yes
+
+[Install]
+WantedBy=default.target
+EOF
+  systemctl --user daemon-reload
+  systemctl --user enable --now scarlett-discord-mic.service >/dev/null
 fi
 
 # Desktop entry
