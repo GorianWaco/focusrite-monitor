@@ -1,0 +1,8 @@
+{
+  "uuid": "focusrite-control@gorian",
+  "name": "Focusrite Control",
+  "description": "Scarlett na górnym pasku: profile, 48V, INST, AIR, PAD i głośność słuchawek. Reszta jest w oknie Focusrite Control.",
+  "shell-version": ["49", "50", "51"],
+  "session-modes": ["user"],
+  "version": 2
+}

@@ -7,7 +7,7 @@ set -euo pipefail
 
 APP_ID="focusrite-monitor"
 APP_NAME="Focusrite Monitor"
-VERSION="1.7.1"
+VERSION="1.9.0"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="user"
@@ -72,9 +72,10 @@ echo
 
 # Zależności (tylko ostrzeżenie)
 missing=()
-for cmd in python3 amixer pactl; do
+for cmd in python3 amixer pactl gcc; do
   command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
 done
+pkg-config --exists rnnoise 2>/dev/null || missing+=("rnnoise (Crisp jak Krisp)")
 python3 -c "import gi; gi.require_version('Gtk','4.0'); gi.require_version('Adw','1')" 2>/dev/null \
   || missing+=("python-gobject+gtk4+libadwaita")
 python3 -c "import gi; gi.require_version('Gtk','3.0')" 2>/dev/null \
@@ -83,12 +84,12 @@ python3 -c "import gi; gi.require_version('Gtk','3.0')" 2>/dev/null \
 if [[ ${#missing[@]} -gt 0 ]]; then
   echo "⚠  Brakujące zależności (instalacja i tak przejdzie):"
   for m in "${missing[@]}"; do echo "    - $m"; done
-  echo "    Arch/CachyOS: sudo pacman -S python-gobject gtk4 libadwaita gtk3 alsa-utils pipewire-pulse"
+  echo "    Arch/CachyOS: sudo pacman -S python-gobject gtk4 libadwaita gtk3 alsa-utils pipewire-pulse gcc rnnoise"
   echo
 fi
 
 # Pliki źródłowe
-need=(focusrite_monitor.py tray_helper.py)
+need=(focusrite_monitor.py control_pages.py tray_helper.py eq_chain.py dsp/radio_voice.c)
 for f in "${need[@]}"; do
   if [[ ! -f "${SCRIPT_DIR}/${f}" ]]; then
     echo "Brak pliku: ${SCRIPT_DIR}/${f}" >&2
@@ -101,7 +102,11 @@ run mkdir -p "$APP_DIR" "$BIN_DIR" "$DESKTOP_DIR" "${APP_DIR}/icons"
 
 echo "→ kopiowanie plików"
 run install -m 755 "${SCRIPT_DIR}/focusrite_monitor.py" "${APP_DIR}/focusrite_monitor.py"
+run install -m 755 "${SCRIPT_DIR}/control_pages.py" "${APP_DIR}/control_pages.py"
 run install -m 755 "${SCRIPT_DIR}/tray_helper.py" "${APP_DIR}/tray_helper.py"
+run install -m 644 "${SCRIPT_DIR}/eq_chain.py" "${APP_DIR}/eq_chain.py"
+run mkdir -p "${APP_DIR}/dsp"
+run install -m 644 "${SCRIPT_DIR}/dsp/radio_voice.c" "${APP_DIR}/dsp/radio_voice.c"
 if [[ -f "${SCRIPT_DIR}/README.md" ]]; then
   run install -m 644 "${SCRIPT_DIR}/README.md" "${APP_DIR}/README.md"
 fi
@@ -187,12 +192,12 @@ else
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=${APP_NAME}
-Name[pl]=Focusrite Monitor
+Name=Focusrite Control
+Name[pl]=Focusrite Control
 GenericName=Microphone Monitor
 GenericName[pl]=Odsłuch mikrofonu
-Comment=Focusrite Scarlett monitor mix and live guitar+backing virtual mic
-Comment[pl]=Odsłuch Scarlett i transmisja gitary z podkładem na Discord / Second Life
+Comment=Scarlett routing, mixer and headphone control, with a GNOME top bar
+Comment[pl]=Sterowanie Scarlett: routing, mikser, wejścia i pasek GNOME
 Exec=${WRAPPER}
 Icon=${ICON_DESKTOP}
 Terminal=false
@@ -204,6 +209,62 @@ X-GNOME-UsesNotifications=false
 EOF
   if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$DESKTOP_FILE" || true
+  fi
+fi
+
+if [[ "$MODE" == "user" ]]; then
+  AUTOSTART_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/autostart"
+  AUTOSTART_FILE="${AUTOSTART_DIR}/${APP_ID}.desktop"
+  echo "→ autostart: ${AUTOSTART_FILE}"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    echo "  [dry-run] write ${AUTOSTART_FILE}"
+  else
+    mkdir -p "$AUTOSTART_DIR"
+    cat > "$AUTOSTART_FILE" <<EOF
+[Desktop Entry]
+Type=Application
+Name=${APP_NAME}
+GenericName=Odsłuch mikrofonu
+Comment=Odsłuch Scarlett w trayu po zalogowaniu
+Exec=${WRAPPER} --background
+Icon=${ICON_DESKTOP}
+Terminal=false
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=4
+EOF
+    if command -v desktop-file-validate >/dev/null 2>&1; then
+      desktop-file-validate "$AUTOSTART_FILE" || true
+    fi
+  fi
+fi
+
+# Rozszerzenie górnego paska GNOME
+EXT_SRC="${SCRIPT_DIR}/gnome-shell/focusrite-control@gorian"
+if [[ "$MODE" == "user" && -d "$EXT_SRC" ]]; then
+  EXT_DST="${HOME}/.local/share/gnome-shell/extensions/focusrite-control@gorian"
+  echo "→ pasek GNOME: ${EXT_DST}"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    echo "  [dry-run] copy extension"
+  else
+    rm -rf "$EXT_DST"
+    mkdir -p "$EXT_DST"
+    cp -a "${EXT_SRC}/." "$EXT_DST/"
+    if command -v gnome-extensions >/dev/null 2>&1; then
+      gnome-extensions enable focusrite-control@gorian >/dev/null 2>&1 || \
+        echo "    Ikona na pasku włączy się po następnym zalogowaniu (GNOME czyta nowe rozszerzenia przy starcie sesji)."
+    fi
+    if command -v gsettings >/dev/null 2>&1; then
+      python3 - "$HOME" << 'PY'
+import json, subprocess, sys
+uuid = "focusrite-control@gorian"
+raw = subprocess.check_output(["gsettings", "get", "org.gnome.shell", "enabled-extensions"], text=True).strip()
+arr = json.loads(raw.replace("'", '"'))
+if uuid not in arr:
+    arr.append(uuid)
+    variant = "[" + ", ".join("'" + item + "'" for item in arr) + "]"
+    subprocess.check_call(["gsettings", "set", "org.gnome.shell", "enabled-extensions", variant])
+PY
+    fi
   fi
 fi
 

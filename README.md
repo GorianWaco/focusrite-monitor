@@ -1,12 +1,29 @@
-# Focusrite Monitor
+# Focusrite Control
 
-Sterowanie **głośnością odsłuchu** na Focusrite Scarlett 8i6 (Linux).
+Sterowanie Scarlett 8i6 na Linuksie, w układzie znanym z Focusrite Control: wejścia z przodu, mikser sprzętowy i routing wyjść. Na górnym pasku GNOME jest skrót do 48V, INST, AIR, PAD i słuchawek.
+
+Komenda zostaje `focusrite-monitor`.
 
 - Osobne suwaki **Mic 1** i **Mic 2** (oba uszy)
 - Suwaki **kanału 3** (tylko lewy) i **kanału 4** (tylko prawy) — np. Helix
 - **Transmisja na żywo** — gitara z IN3/IN4 + podkład (Brave itd.) jako mikrofon w Discord / Second Life
 - Ikona w **trayu** (panel GNOME z Tray Icons Reloaded)
 - Direct monitoring w hardware (ALSA scarlett2) — **bez latencji** PipeWire
+- **Crisp** na głosie — tłumienie szumu jak Krisp w Discordzie, plus bramka która nie tnie słów
+- **Efekty** na osobnej zakładce: de-esser, Auto-Tune, Twin Harmony, echo i reszta bloków Helixa
+
+## Pasek GNOME
+
+Rozszerzenie `focusrite-control@gorian` dodaje ikonę karty dźwiękowej obok zegara. Kliknięcie otwiera:
+
+- **48V**, **INST**, **AIR**, **PAD**
+- głośność i wyciszenie słuchawek 1
+- źródło monitorów
+- **Otwórz Focusrite Control** — pełne okno
+
+Ikona robi się czerwona, gdy phantom jest włączony. Naciśnięcie 48V na obudowie od razu widać na pasku.
+
+GNOME czyta nowe rozszerzenie przy starcie sesji. Po pierwszej instalacji ikona pojawia się po kolejnym zalogowaniu.
 
 ## Instalacja
 
@@ -57,10 +74,12 @@ Albo z menu aplikacji: **Focusrite Monitor**.
 
 Po starcie ikona powinna pojawić się w panelu (Tray Icons Reloaded). Zamknięcie okna chowa do traya — pełne wyjście: tray → **Zakończ**.
 
+Przełącznik **Uruchamiaj po zalogowaniu** (domyślnie włączony) startuje program przy wejściu do sesji. Zostaje sama ikona w trayu. Okno otwierasz kliknięciem ikony. Wyłączenie przełącznika zostawia wpis sesji, ale GNOME go nie uruchamia.
+
 ## Wymagania
 
 ```bash
-sudo pacman -S python-gobject gtk4 libadwaita gtk3 alsa-utils pipewire-pulse
+sudo pacman -S python-gobject gtk4 libadwaita gtk3 alsa-utils pipewire-pulse gcc rnnoise
 ```
 
 Tray: helper GTK3 (`tray_helper.py`) + **Tray Icons: Reloaded**.
@@ -80,6 +99,11 @@ Tray: helper GTK3 (`tray_helper.py`) + **Tray Icons: Reloaded**.
 | **Transmisja na Discord / Second Life** | Wirtualny mikrofon `Gitara+podklad` |
 | Przycisk minimalizacji | Schowaj do traya |
 | ✕ zamknięcie okna | Też chowa do traya (nie kończy programu) |
+| **Uruchamiaj po zalogowaniu** | Ikona w trayu po wejściu do sesji, okno schowane |
+| **48V** | Phantom na XLR 1 i 2. Ten sam przycisk co z przodu Scarlett |
+| **INST** | Jack wejścia 1 lub 2 jako instrument (czerwona dioda). Wyłączone = linia |
+| **AIR** | Barwa przedwzmacniacza ISA (żółta dioda) |
+| **PAD** | Tłumik −10 dB (zielona dioda) |
 
 ### Tray
 
@@ -90,6 +114,8 @@ Tray: helper GTK3 (`tray_helper.py`) + **Tray Icons: Reloaded**.
 | Scroll | Głośność Mic 1 |
 
 **Gain wejścia** nadal ustawiasz pokrętłem na Scarlett.
+
+**48V** na obudowie i w oknie to ten sam przełącznik. Naciśnięcie z przodu od razu zapala przycisk w programie. **INST**, **AIR** i **PAD** nie mają własnych przycisków na 8i6 — włączasz je tutaj, a diody z przodu się zapalają.
 
 ## Gitara na Discordzie (wejścia 3 i 4)
 
@@ -104,7 +130,7 @@ Program (odpowiednik Focusrite Control) wkłada gitarę do miksu USB:
 
 To działa **zawsze**, nawet z wyłączoną „Transmisją na żywo”. Mikrofon (IN1) musi być w Mix C/D — skrypt `scarlett-discord-mic` (usługa użytkownika) wstawia go tam i wystawia stereo **`Scarlett Discord (mic)`**, żeby Discord nie zgniatał 10 kanałów USB do ciszy.
 
-W Discordzie urządzenie wejściowe = **Scarlett Discord (mic)** albo **Scarlett 8i6**. Wyłącz Krisp / tłumienie szumów — inaczej gitara znika jako szum.
+W Discordzie urządzenie wejściowe = **Scarlett Discord (mic)** albo **Scarlett 8i6**. Wyłącz Krisp / tłumienie szumów Discorda — inaczej gitara znika jako szum. Szum na mikrofonie tnij **Crispem** w Focusrite Control (karta głosu), nie Krispem w Discordzie.
 
 Suche IN3/IN4 zostają na PCM 03/04 dla DAW.
 
@@ -144,6 +170,10 @@ Helix nie potrzebuje **48V phantom**.
 
 | UI | Kontrole |
 |----|----------|
+| 48V | `Line In 1-2 Phantom Power` (`cap` / `nocap`) |
+| INST 1 / 2 | `Line In 1 Level` / `Line In 2 Level` = `Inst` albo `Line` |
+| AIR 1 / 2 | `Line In 1 Air` / `Line In 2 Air` |
+| PAD 1 / 2 | `Line In 1 Pad` / `Line In 2 Pad` (−10 dB) |
 | Mic 1 | `Mix A/B Input 01` ← `Mixer Input 01` = Analogue 1 |
 | Mic 2 | `Mix A/B Input 02` ← `Mixer Input 02` = Analogue 2 |
 | Kanał 3 L | `Mix A Input 03` ← `Mixer Input 03` = Analogue 3 (`Mix B Input 03` = 0) |

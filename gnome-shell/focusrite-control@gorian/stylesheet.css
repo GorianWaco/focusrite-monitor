@@ -1,0 +1,61 @@
+.panel-button.focusrite-phantom-on {
+  color: #ff5c54;
+}
+
+.focusrite-menu {
+  padding: 10px 12px 6px;
+  min-width: 320px;
+}
+
+.focusrite-title {
+  font-weight: 700;
+}
+
+.focusrite-muted {
+  font-size: 0.9em;
+}
+
+.focusrite-section {
+  font-weight: 600;
+  margin-top: 10px;
+}
+
+.focusrite-key {
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-weight: 700;
+  background-color: rgba(127, 127, 127, 0.18);
+}
+
+.focusrite-phantom:checked,
+.focusrite-inst:checked {
+  background-color: #d1242f;
+  color: #ffffff;
+}
+
+.focusrite-air:checked {
+  background-color: #e6b800;
+  color: #1a1b1e;
+}
+
+.focusrite-pad:checked {
+  background-color: #2ea043;
+  color: #ffffff;
+}
+
+.focusrite-slider {
+  min-width: 140px;
+}
+
+.focusrite-preset {
+  padding: 7px 10px;
+  margin-top: 4px;
+  border-radius: 8px;
+  font-weight: 600;
+  background-color: rgba(127, 127, 127, 0.18);
+}
+
+.focusrite-preset-active {
+  background-color: #1f6feb;
+  color: #ffffff;
+}

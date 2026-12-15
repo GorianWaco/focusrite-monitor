@@ -7,13 +7,14 @@
 #   ../install.sh
 
 pkgname=focusrite-monitor
-pkgver=1.7.0
+pkgver=1.9.0
 pkgrel=1
 pkgdesc="Odsłuch Scarlett i transmisja gitary z podkładem (Discord / Second Life)"
 arch=('any')
 url="https://local/focusrite-monitor"
 license=('MIT')
-depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'gtk3' 'alsa-utils' 'pipewire-pulse')
+depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'gtk3' 'alsa-utils' 'pipewire-pulse' 'gcc' 'ladspa')
+optdepends=('rnnoise: Crisp jak Krisp w Discordzie')
 # Źródła lokalne — katalog nadrzędny projektu (bez pobierania)
 source=()
 sha256sums=()
@@ -22,9 +23,12 @@ package() {
   local root
   root="$(cd "${startdir}/.." && pwd)"
 
-  install -d "${pkgdir}/usr/share/${pkgname}"
+  install -d "${pkgdir}/usr/share/${pkgname}/dsp"
   install -m755 "${root}/focusrite_monitor.py" "${pkgdir}/usr/share/${pkgname}/"
+  install -m755 "${root}/control_pages.py" "${pkgdir}/usr/share/${pkgname}/"
   install -m755 "${root}/tray_helper.py" "${pkgdir}/usr/share/${pkgname}/"
+  install -m644 "${root}/eq_chain.py" "${pkgdir}/usr/share/${pkgname}/"
+  install -m644 "${root}/dsp/radio_voice.c" "${pkgdir}/usr/share/${pkgname}/dsp/"
   [[ -f "${root}/README.md" ]] && install -m644 "${root}/README.md" "${pkgdir}/usr/share/${pkgname}/"
 
   install -d "${pkgdir}/usr/bin"

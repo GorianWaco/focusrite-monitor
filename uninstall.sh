@@ -46,6 +46,10 @@ ICON_DIR="${SHARE_DIR}/icons/hicolor"
 
 echo "==> Odinstalowywanie Focusrite Monitor z ${PREFIX}"
 
+if [[ "$MODE" == "user" ]]; then
+  rm -f "${XDG_CONFIG_HOME:-${HOME}/.config}/autostart/${APP_ID}.desktop"
+fi
+
 rm -f "${BIN_DIR}/${APP_ID}"
 rm -f "${DESKTOP_DIR}/${APP_ID}.desktop"
 # hicolor — tylko jeśli zapisywalny (u Ciebie bywa root:root)
